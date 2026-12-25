@@ -6,7 +6,7 @@
     <title>RAG Learning Assistant – BMSIT Notes Retrieval</title>
     <meta
       name="description"
-      content="AI-powered RAG chatbot for retrieving and discussing BMSIT notes. Ask questions, upload PDFs, and get intelligent answers instantly."
+      content="Ask questions about BMSIT notes and inspect the cited source documents."
     />
 
     <!-- Google Fonts -->
@@ -549,8 +549,7 @@
               <div class="welcome-orb"></div>
               <h2 class="welcome-title">What do you want to know?</h2>
               <p class="welcome-sub">
-                Ask anything from BMSIT notes, upload your PDF, or pick a
-                suggested question.
+                Ask anything from BMSIT notes or pick a suggested question.
               </p>
               <div class="suggested-grid" id="suggestedPrompts">
                 <button
@@ -613,64 +612,7 @@
 
           <!-- Input area -->
           <div class="input-area">
-            <!-- Drag-drop overlay -->
-            <div class="drag-overlay hidden" id="dragOverlay">
-              <div class="drag-overlay-content">
-                <svg viewBox="0 0 48 48" fill="none">
-                  <rect
-                    x="8"
-                    y="8"
-                    width="32"
-                    height="38"
-                    rx="4"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  />
-                  <path
-                    d="M16 4V12M32 4V12"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                  />
-                  <path
-                    d="M24 22V34M18 28L24 34L30 28"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                Drop your file here
-              </div>
-            </div>
-
-            <!-- Upload progress bar -->
-            <div class="upload-progress hidden" id="uploadProgress">
-              <div class="upload-progress-bar" id="uploadProgressBar"></div>
-              <span class="upload-progress-label" id="uploadProgressLabel"
-                >Uploading…</span
-              >
-            </div>
-
             <div class="input-wrapper" id="inputWrapper">
-              <!-- Attach button -->
-              <button
-                class="input-attach-btn"
-                id="attachBtn"
-                title="Upload PDF / DOCX / TXT"
-                aria-label="Attach file"
-              >
-                <svg viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
-
               <!-- Text input -->
               <textarea
                 id="q"
@@ -711,18 +653,6 @@
                 RAG Model can make mistakes. Please double-check
                 responses.</span
               >
-              <span class="input-file-badge hidden" id="inputFileBadge">
-                <svg viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M4 2h5l3 3v9H4V2z"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <span id="inputFileLabel">file.pdf</span>
-                <button class="file-badge-remove" id="removePdfBtn">✕</button>
-              </span>
             </div>
           </div>
         </section>
@@ -730,15 +660,6 @@
       <!-- /app-layout -->
     </div>
     <!-- /chatPage -->
-
-    <!-- Hidden file input -->
-    <input
-      type="file"
-      id="hiddenUploadInput"
-      accept=".pdf,.txt,.docx"
-      style="display: none"
-      aria-hidden="true"
-    />
 
     <script src="script.js"></script>
   </body>

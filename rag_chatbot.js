@@ -7,12 +7,14 @@ import dotenv from "dotenv";
 import { ChromaClient } from "chromadb";
 import OpenAI from "openai";
 import fetch from "node-fetch";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import stringSimilarity from "string-similarity";
 import session from "express-session";
 import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 import cookieParser from "cookie-parser";
+import { createSourceResolver } from './source_resolver.js';
+import { embed, assertIndexModel, EMBEDDING_MODEL, COLLECTION } from './embedding.js';
+import { keywordSearch } from './keyword_search.js';
 
 dotenv.config();
 const app = express();
@@ -22,6 +24,10 @@ const app = express();
 // ─────────────────────────────────────────────────────────
 const SESSION_SECRET =
   process.env.SESSION_SECRET || "your-secret-key-change-me";
+if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET) {
+  throw new Error('SESSION_SECRET is required in production');
+}
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 
 app.use(cookieParser());
 app.use(
@@ -30,8 +36,9 @@ app.use(
     resave: false,
     saveUninitialized: false,
     cookie: {
-      secure: false, // Set to true if using HTTPS
+      secure: process.env.NODE_ENV === 'production',
       httpOnly: true,
+      sameSite: 'lax',
       maxAge: 1000 * 60 * 60 * 24 * 7, // 7 days
     },
   }),
@@ -95,12 +102,12 @@ app.use(
       if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      return callback(null, true); // Allow all origins in development
+      return callback(new Error('Origin not allowed'));
     },
     credentials: true,
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: '16kb' }));
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,17 +125,10 @@ app.use("/files", express.static(path.join(__dirname, "downloaded_files")));
 if (!process.env.GROQ_API_KEY) {
   console.warn("⚠️  GROQ_API_KEY is missing in environment variables.");
 }
-if (!process.env.GEMINI_API_KEY) {
-  console.warn("⚠️  GEMINI_API_KEY is missing in environment variables.");
-}
 // ChromaDB: use remote URL or local path
 const CHROMA_PATH =
   process.env.CHROMA_URL || process.env.CHROMA_PATH || "http://localhost:8000";
 
-// Init Gemini for embeddings
-const genAI = process.env.GEMINI_API_KEY
-  ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-  : null;
 // ---------------------------------------------------------
 // FILE INDEX
 // ---------------------------------------------------------
@@ -141,6 +141,7 @@ try {
 } catch {
   console.log("file_index.json not found.");
 }
+const resolveSource = createSourceResolver(fileIndex);
 
 // ---------------------------------------------------------
 // CHUNKS DATA (Fallback Search)
@@ -156,48 +157,6 @@ try {
   console.warn("chunks.json not loaded:", e.message);
 }
 
-function keywordSearchFallback(query, topK = 5) {
-  if (!chunksData || chunksData.length === 0) return { documents: [], metadatas: [] };
-  const stopWords = new Set(["what", "is", "the", "a", "an", "and", "or", "in", "of", "to", "for", "with", "on", "at", "by", "from", "how", "why", "can", "explain", "describe", "give", "notes", "tell", "me", "about"]);
-  const terms = query
-    .toLowerCase()
-    .replace(/[^a-zA-Z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !stopWords.has(w));
-
-  if (terms.length === 0) return { documents: [], metadatas: [] };
-
-  const scored = [];
-  for (const chunk of chunksData) {
-    const textLower = (chunk.content || "").toLowerCase();
-    let score = 0;
-    for (const term of terms) {
-      if (textLower.includes(term)) {
-        const matches = textLower.split(term).length - 1;
-        score += matches;
-      }
-    }
-    if (score > 0) {
-      scored.push({
-        document: chunk.content,
-        metadata: {
-          source: chunk.source || "",
-          source_page: chunk.source || "",
-          pdf: chunk.source || "",
-          id: chunk.id || "",
-        },
-        score,
-      });
-    }
-  }
-
-  scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, topK);
-  return {
-    documents: top.map((t) => t.document),
-    metadatas: top.map((t) => t.metadata),
-  };
-}
 // ---------------------------------------------------------
 // SUBJECT MAP
 // ---------------------------------------------------------
@@ -458,28 +417,8 @@ const groq = process.env.GROQ_API_KEY
 const LLM_MODEL = process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
 
 // ---------------------------------------------------------
-// GEMINI EMBEDDINGS (replaces Ollama nomic-embed-text)
+// QUERY EMBEDDINGS
 // ---------------------------------------------------------
-async function embedQuery(text) {
-  if (!genAI) {
-    throw new Error("GEMINI_API_KEY is not configured on the server.");
-  }
-  const candidateModels = ["gemini-embedding-001", "text-embedding-004"];
-  for (const modelName of candidateModels) {
-    try {
-      const model = genAI.getGenerativeModel({ model: modelName });
-      const result = await model.embedContent(text);
-      const embedding = result?.embedding?.values;
-      if (embedding && embedding.length > 0) {
-        return embedding;
-      }
-    } catch {
-      // try next model
-    }
-  }
-  throw new Error("Gemini embedding failed across candidate models");
-}
-
 function cleanContext(text) {
   return text
     .replace(/[^\x20-\x7E\n]/g, "")
@@ -596,18 +535,21 @@ const dummyEmbeddingFunction = {
 // RETRIEVAL + DEDUPE
 // ---------------------------------------------------------
 async function retrieveWithReranking(question, topK = 10, finalK = 5) {
+  if (process.env.ENABLE_VECTOR_SEARCH !== 'true') {
+    return { ...keywordSearch(question, chunksData, finalK), retrieval_mode: 'keyword' };
+  }
   let collection;
   try {
     collection = await chroma.getCollection({
-      name: "rag_academic_docs",
+      name: COLLECTION,
       embeddingFunction: dummyEmbeddingFunction,
     });
+    assertIndexModel(collection.metadata);
   } catch (err) {
     console.error("Chroma retrieval error:", err.message);
     return {
-      documents: [],
-      metadatas: [],
-      chromaError: err.message,
+      ...keywordSearch(question, chunksData, finalK),
+      retrieval_mode: 'keyword',
     };
   }
 
@@ -622,7 +564,7 @@ async function retrieveWithReranking(question, topK = 10, finalK = 5) {
 
   for (const q of queries) {
     try {
-      const qEmbedding = await embedQuery(q);
+      const qEmbedding = await embed(q);
 
       const results = await collection.query({
         queryEmbeddings: [qEmbedding],
@@ -663,12 +605,13 @@ async function retrieveWithReranking(question, topK = 10, finalK = 5) {
 
   if (topResults.length === 0) {
     console.log(`Vector retrieval returned 0 results for "${question}". Running keyword fallback...`);
-    return keywordSearchFallback(question, finalK);
+    return { ...keywordSearch(question, chunksData, finalK), retrieval_mode: 'keyword' };
   }
 
   return {
     documents: topResults.map((r) => r.document),
     metadatas: topResults.map((r) => r.metadata),
+    retrieval_mode: 'vector',
   };
 }
 
@@ -790,10 +733,14 @@ app.get("/auth/user", (req, res) => {
 });
 
 // Logout
-app.get("/auth/logout", (req, res) => {
+app.post("/auth/logout", (req, res) => {
   req.logout((err) => {
     if (err) return res.status(500).json({ error: err.message });
-    res.json({ message: "Logged out successfully" });
+    req.session.destroy((sessionError) => {
+      if (sessionError) return res.status(500).json({ error: 'Logout failed' });
+      res.clearCookie('connect.sid');
+      res.json({ message: 'Logged out successfully' });
+    });
   });
 });
 
@@ -805,7 +752,7 @@ app.get("/health", async (req, res) => {
     res.json({
       status: "ok",
       chroma_path: CHROMA_PATH,
-      embedding_provider: "gemini text-embedding-004",
+      embedding_provider: EMBEDDING_MODEL,
       timestamp: new Date().toISOString(),
     });
   } catch (e) {
@@ -813,43 +760,48 @@ app.get("/health", async (req, res) => {
   }
 });
 
+app.get('/ready', async (req, res) => {
+  try {
+    if (!groq || !chunksData.length) throw new Error('Core dependency unavailable');
+    if (process.env.ENABLE_VECTOR_SEARCH === 'true') {
+      const collection = await chroma.getCollection({ name: COLLECTION, embeddingFunction: dummyEmbeddingFunction });
+      assertIndexModel(collection.metadata);
+      if (!(await collection.count())) throw new Error('Index is empty');
+      await embed('readiness check');
+    }
+    res.json({ status: 'ready', retrieval_mode: process.env.ENABLE_VECTOR_SEARCH === 'true' ? 'vector' : 'keyword' });
+  } catch (err) {
+    res.status(503).json({ status: 'not_ready' });
+  }
+});
+
 // ---------------------------------------------------------
 // CHAT HISTORY & UPLOAD (Frontend support)
 // ---------------------------------------------------------
-const sessionHistories = new Map();
-
 app.get("/chatHistory", (req, res) => {
-  const sessionId = req.query.sessionId || req.sessionID || "default";
-  const messages = sessionHistories.get(sessionId) || [];
+  const messages = req.session.history || [];
   res.json({ messages });
 });
 
 app.post("/saveChat", (req, res) => {
-  const { question, answer, sourceLabel, sourceFrom, sessionId } = req.body;
-  const sid = sessionId || req.sessionID || "default";
-  if (!sessionHistories.has(sid)) {
-    sessionHistories.set(sid, []);
+  const { question, answer, sourceLabel, sourceFrom } = req.body || {};
+  if (typeof question !== 'string' || !question.trim() || question.length > 2000 ||
+      typeof answer !== 'string' || !answer.trim() || answer.length > 10000) {
+    return res.status(400).json({ error: 'Invalid chat message' });
   }
-  sessionHistories.get(sid).push({
+  req.session.history = [...(req.session.history || []).slice(-19), {
     question,
     answer,
     sourceLabel,
     sourceFrom,
     createdAt: new Date().toISOString(),
-  });
+  }];
   res.json({ success: true });
 });
 
 app.delete("/chatHistory", (req, res) => {
-  const sid = req.query.sessionId || req.sessionID || "default";
-  sessionHistories.delete(sid);
+  req.session.history = [];
   res.json({ success: true, message: "History cleared" });
-});
-
-app.post("/upload", (req, res) => {
-  res.status(501).json({
-    error: "Custom document upload is disabled in serverless deployment. All core BMSIT notes are already indexed in the system.",
-  });
 });
 
 // ---------------------------------------------------------
@@ -869,35 +821,17 @@ async function getQuestionBank(subject, moduleNumber) {
 
   const subjectKeywords = SUBJECT_MAP[subject]?.keywords || [];
 
-  let collection;
-  try {
-    collection = await chroma.getCollection({
-      name: "rag_academic_docs",
-      embeddingFunction: dummyEmbeddingFunction,
-    });
-  } catch (err) {
-    console.error("Chroma question bank retrieval error:", err.message);
-    return {
-      questions: [],
-      error: `ChromaDB vector store is unreachable (${err.message}). Ensure ChromaDB is running.`,
-    };
-  }
-
   let results;
-  try {
-    results = await collection.get({
-      limit: 10000,
-      include: ["documents", "metadatas"],
-    });
-  } catch (err) {
-    return {
-      questions: [],
-      error: `Failed to retrieve question bank from ChromaDB: ${err.message}`,
-    };
+  if (process.env.ENABLE_VECTOR_SEARCH === 'true') {
+    try {
+      const collection = await chroma.getCollection({ name: COLLECTION, embeddingFunction: dummyEmbeddingFunction });
+      results = await collection.get({ limit: 10000, include: ['documents', 'metadatas'] });
+    } catch (err) {
+      console.warn('Question bank using local chunks:', err.message);
+    }
   }
-
-  const docs = results.documents || [];
-  const metas = results.metadatas || [];
+  const docs = results?.documents || chunksData.map((chunk) => chunk.content);
+  const metas = results?.metadatas || chunksData.map((chunk) => ({ source_page: chunk.source }));
 
   let allChunks = [];
 
@@ -1004,47 +938,29 @@ async function getQuestionBank(subject, moduleNumber) {
   return { questions: uniqueQuestions };
 }
 
-app.get("/test-qb", async (req, res) => {
-  try {
-    const subject = "dsa"; // must match SUBJECT_MAP key
-    const module = 1;
-
-    const data = await getQuestionBank(subject, module);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-//temprovary
-app.get("/debug-all", async (req, res) => {
-  try {
-    const collection = await chroma.getCollection({
-      name: "rag_academic_docs",
-    });
-
-    const results = await collection.get({
-      limit: 20,
-      include: ["documents", "metadatas"],
-    });
-
-    res.json({
-      documentCount: results.documents?.length || 0,
-      metadataSample: results.metadatas?.slice(0, 5),
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // ---------------------------------------------------------
 // CHAT ENDPOINT
 // ---------------------------------------------------------
+// shortcut: per-process rate limits reset on restart; use a shared store when scaling past one instance.
+let chatWindowStarted = Date.now();
+const chatRequests = new Map();
+app.use('/chat', (req, res, next) => {
+  if (Date.now() - chatWindowStarted >= 60_000) {
+    chatRequests.clear();
+    chatWindowStarted = Date.now();
+  }
+  const count = (chatRequests.get(req.ip) || 0) + 1;
+  chatRequests.set(req.ip, count);
+  if (count > 30) return res.status(429).json({ error: 'Too many questions; try again shortly' });
+  next();
+});
 app.post("/chat", async (req, res) => {
   try {
     const { question } = req.body;
 
-    if (!question) return res.status(400).json({ error: "Question missing" });
+    if (typeof question !== 'string' || !question.trim() || question.length > 2000) {
+      return res.status(400).json({ error: 'Question must be 1–2000 characters' });
+    }
 
     console.log("\nQUESTION:", question);
 
@@ -1135,21 +1051,8 @@ app.post("/chat", async (req, res) => {
       const docs = retrievalResult.documents;
       const metas = retrievalResult.metadatas;
 
-      if (retrievalResult.chromaError) {
-        const bestFile = findSmartFile(question, fileIndex);
-        const link = bestFile ? fileIndex[bestFile] : null;
-        return res.json({
-          question,
-          answer: `⚠️ ChromaDB vector store is currently unreachable (${retrievalResult.chromaError}). If deployed on Vercel, ensure the CHROMA_URL environment variable points to your hosted ChromaDB service. If running locally, start Chroma with Docker: \`docker compose up -d\`.\n\nHere are the most relevant notes from our library:`,
-          source_label: bestFile || null,
-          source_link: link || null,
-          sources: bestFile ? [{ label: bestFile, drive_link: link }] : [],
-          youtube_links: youtubeLinks,
-        });
-      }
-
       const context = cleanContext(docs.join("\n\n"));
-      const answer = await runLLM(question, context);
+      const answer = context ? await runLLM(question, context) : 'Not in notes.';
 
       // Collect ALL unique sources from retrieved documents
       const sources = [];
@@ -1157,23 +1060,12 @@ app.post("/chat", async (req, res) => {
 
       for (const meta of metas) {
         const pageSource =
-          meta.source || meta.pdf || meta.source_page || meta.source_file || "";
+          meta?.source_page || meta?.source || meta?.pdf || meta?.source_file || "";
 
         if (pageSource && !seenSources.has(pageSource)) {
           seenSources.add(pageSource);
-
-          let driveLink = null;
-          if (Object.keys(fileIndex).length > 0) {
-            const bestPdfKey = findSmartFile(pageSource, fileIndex);
-            if (bestPdfKey) {
-              driveLink = fileIndex[bestPdfKey] || null;
-            }
-          }
-
-          sources.push({
-            label: pageSource,
-            drive_link: driveLink,
-          });
+          const source = resolveSource(pageSource);
+          if (source) sources.push(source);
         }
       }
 
@@ -1187,6 +1079,7 @@ app.post("/chat", async (req, res) => {
         source_label: sourceLabel,
         source_link: sourceLink,
         sources: sources, // NEW: Array of all sources with drive links
+        retrieval_mode: retrievalResult.retrieval_mode,
         youtube_links: youtubeLinks,
       });
     }
@@ -1201,7 +1094,7 @@ app.post("/chat", async (req, res) => {
     });
   } catch (err) {
     console.error("CHAT ERROR:", err);
-    return res.status(500).json({ error: err.message });
+    return res.status(503).json({ error: 'Chat is temporarily unavailable' });
   }
 });
 
@@ -1215,6 +1108,13 @@ app.get("/{*path}", (req, res) => {
   res.status(404).send("Frontend index.html not found");
 });
 
+app.use((err, req, res, next) => {
+  if (err.message === 'Origin not allowed') return res.status(403).json({ error: 'Origin not allowed' });
+  if (err.status === 400 || err.status === 413) return res.status(err.status).json({ error: 'Invalid request body' });
+  console.error('REQUEST ERROR:', err);
+  res.status(500).json({ error: 'Request failed' });
+});
+
 // ---------------------------------------------------------
 const PORT = process.env.PORT || 4000;
 if (!process.env.VERCEL) {
@@ -1223,7 +1123,7 @@ if (!process.env.VERCEL) {
     console.log(`📂 Frontend served at http://localhost:${PORT}/`);
     console.log("Groq model:", LLM_MODEL);
     console.log("Chroma path:", CHROMA_PATH);
-    console.log("Embeddings: Gemini text-embedding-004");
+    console.log('Embeddings:', EMBEDDING_MODEL);
   });
 }
 

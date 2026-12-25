@@ -5,15 +5,17 @@
   "main": "rag_chatbot.js",
   "scripts": {
     "start": "node rag_chatbot.js",
-    "dev": "node --watch rag_chatbot.js"
+    "dev": "node --watch rag_chatbot.js",
+    "test": "node --test test/*.test.js",
+    "eval:retrieval": "node scripts/evaluate-retrieval.mjs"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "keywords": [
     "rag",
     "chromadb",
-    "gemini",
+    "ollama",
     "groq",
     "bmsit",
     "chatbot",
@@ -23,7 +25,6 @@
   "license": "ISC",
   "description": "BMSIT AI-powered RAG learning assistant and notes retrieval chatbot",
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "chromadb": "^3.1.6",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",

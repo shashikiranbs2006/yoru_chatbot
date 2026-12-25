@@ -14,11 +14,8 @@ const API_BASE = (window.location.protocol === 'http:' || window.location.protoc
 
 // ── STATE ───────────────────────────────────────────────────
 let isWaiting          = false;
-let uploadedCollection = null;
-let uploadedFileName   = null;
 let currentUser        = null;   // { displayName, email, photo }
 let chatHistory        = [];     // local in-memory history
-let currentSessionId   = null;
 let pdfZoomLevel       = 100;
 let isDarkTheme        = true;
 
@@ -81,16 +78,7 @@ const scrollBottomBtn = document.getElementById('scrollBottomBtn');
 // Input
 const chatInput       = document.getElementById('q');
 const sendBtn         = document.getElementById('sendBtn');
-const attachBtn       = document.getElementById('attachBtn');
-const hiddenUpload    = document.getElementById('hiddenUploadInput');
 const inputWrapper    = document.getElementById('inputWrapper');
-const dragOverlay     = document.getElementById('dragOverlay');
-const uploadProgress  = document.getElementById('uploadProgress');
-const uploadProgressBar   = document.getElementById('uploadProgressBar');
-const uploadProgressLabel = document.getElementById('uploadProgressLabel');
-const inputFileBadge  = document.getElementById('inputFileBadge');
-const inputFileLabel  = document.getElementById('inputFileLabel');
-const removePdfBtn    = document.getElementById('removePdfBtn');
 
 
 // ═══════════════════════════════════════════════════════════
@@ -185,18 +173,18 @@ function updateProfileUI(user) {
     ['dropdownAvatar'].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
-        el.innerHTML = `<img src="${photo}" alt="${name}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+        el.replaceChildren(createEl('img', { src: photo, alt: name }));
       }
     });
     const profileAvatar = document.getElementById('profileAvatar');
     if (profileAvatar) {
-      profileAvatar.innerHTML = `<img src="${photo}" alt="${name}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+      profileAvatar.replaceChildren(createEl('img', { src: photo, alt: name }));
     }
   } else {
     // Show initials
     const initials = name.split(' ').map(n => n[0]).join('').slice(0,2).toUpperCase();
     const profileAvatar = document.getElementById('profileAvatar');
-    if (profileAvatar) profileAvatar.innerHTML = `<span style="font-size:12px;font-weight:700;color:white;">${initials}</span>`;
+    if (profileAvatar) profileAvatar.replaceChildren(createEl('span', { style: 'font-size:12px;font-weight:700;color:white;' }, initials));
   }
 }
 
@@ -217,7 +205,7 @@ async function continueWithoutLogin() {
 
 async function logout() {
   try {
-    await fetch(`${API_BASE}/auth/logout`);
+    await fetch(`${API_BASE}/auth/logout`, { method: 'POST' });
   } catch {}
   currentUser = null;
   // Return to login page
@@ -362,7 +350,6 @@ async function loadChatHistory() {
     if (!res.ok) throw new Error('No history');
     const data = await res.json();
 
-    currentSessionId = `session_${Date.now()}`;
 
     if (data.messages && data.messages.length > 0) {
       // Render last 5 messages in chat
@@ -380,7 +367,6 @@ async function loadChatHistory() {
       renderSidebarHistory([]);
     }
   } catch {
-    currentSessionId = `session_${Date.now()}`;
     renderSidebarHistory([]);
   }
 }
@@ -422,12 +408,12 @@ function renderSidebarHistory(messages) {
   });
 }
 
-async function saveChatMessage(question, answer, sourceLabel, sourceFrom, collectionName) {
+async function saveChatMessage(question, answer, sourceLabel, sourceFrom) {
   try {
     await fetch(`${API_BASE}/saveChat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, answer, sourceLabel, sourceFrom, collectionName, sessionId: currentSessionId })
+      body: JSON.stringify({ question, answer, sourceLabel, sourceFrom })
     });
   } catch {}
 }
@@ -451,13 +437,6 @@ newChatBtn?.addEventListener('click', startNewChat);
 function startNewChat() {
   chatBox.innerHTML = '';
   chatHistory = [];
-  uploadedCollection = null;
-  uploadedFileName   = null;
-  currentSessionId   = `session_${Date.now()}`;
-
-  // Hide file badge
-  inputFileBadge?.classList.add('hidden');
-  if (inputFileLabel) inputFileLabel.textContent = '';
 
   // Close PDF viewer
   hidePDFViewer();
@@ -471,131 +450,6 @@ function startNewChat() {
 
 // ═══════════════════════════════════════════════════════════
 //  FILE UPLOAD
-// ═══════════════════════════════════════════════════════════
-attachBtn?.addEventListener('click', () => hiddenUpload?.click());
-hiddenUpload?.addEventListener('change', handleFileUpload);
-removePdfBtn?.addEventListener('click', () => {
-  uploadedCollection = null;
-  uploadedFileName   = null;
-  inputFileBadge?.classList.add('hidden');
-  if (hiddenUpload) hiddenUpload.value = '';
-  hidePDFViewer();
-});
-
-// Drag & drop
-const rightPanel = document.getElementById('rightPanel');
-rightPanel?.addEventListener('dragenter', (e) => { e.preventDefault(); dragOverlay?.classList.remove('hidden'); });
-rightPanel?.addEventListener('dragover',  (e) => { e.preventDefault(); });
-rightPanel?.addEventListener('dragleave', (e) => {
-  if (!rightPanel.contains(e.relatedTarget)) dragOverlay?.classList.add('hidden');
-});
-rightPanel?.addEventListener('drop', async (e) => {
-  e.preventDefault();
-  dragOverlay?.classList.add('hidden');
-  const file = e.dataTransfer?.files?.[0];
-  if (file) await uploadFile(file);
-});
-
-async function handleFileUpload(e) {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  await uploadFile(file);
-  if (hiddenUpload) hiddenUpload.value = '';
-}
-
-async function uploadFile(file) {
-  // Validate
-  const maxSize = 50 * 1024 * 1024;
-  if (file.size > maxSize) {
-    showError(`File too large (max 50MB). Yours is ${(file.size/1024/1024).toFixed(1)}MB.`);
-    return;
-  }
-  const ext = file.name.split('.').pop().toLowerCase();
-  if (!['pdf','txt','docx'].includes(ext)) {
-    showError('Only PDF, TXT, and DOCX files are supported.');
-    return;
-  }
-
-  // Show progress
-  uploadProgress?.classList.remove('hidden');
-  setUploadProgress(0, `Uploading ${file.name}…`);
-  attachBtn.disabled = true;
-
-  // Fake progress animation (real progress not available from fetch)
-  let fakeProgress = 0;
-  const fakeInterval = setInterval(() => {
-    fakeProgress = Math.min(fakeProgress + 4, 88);
-    setUploadProgress(fakeProgress, 'Processing…');
-  }, 150);
-
-  const formData = new FormData();
-  formData.append('file', file);
-
-  try {
-    const res = await fetch(`${API_BASE}/upload`, {
-      method: 'POST',
-      body: formData
-    });
-
-    clearInterval(fakeInterval);
-
-    if (!res.ok) {
-      let msg = 'Upload failed';
-      try { const d = await res.json(); msg = d.error || msg; } catch {}
-      throw new Error(msg);
-    }
-
-    const data = await res.json();
-
-    // Animate to 100%
-    setUploadProgress(100, '✓ Done!');
-    await sleep(800);
-    uploadProgress?.classList.add('hidden');
-    setUploadProgress(0, '');
-
-    uploadedCollection = data.collectionName;
-    uploadedFileName   = data.fileName || file.name;
-
-    // Show badge
-    if (inputFileLabel) inputFileLabel.textContent = uploadedFileName;
-    inputFileBadge?.classList.remove('hidden');
-
-    // Show PDF in viewer
-    if (ext === 'pdf') showPDFViewer(file, uploadedFileName);
-
-    // Append success message
-    hideWelcome();
-    const msgHtml = `
-      <p>✅ <strong>${uploadedFileName}</strong> uploaded successfully!</p>
-      ${data.embeddedCount ? `<p style="margin-top:6px;font-size:13px;opacity:0.8;">📊 Processed <strong>${data.embeddedCount} chunks</strong> — ready for questions.</p>` : ''}
-      <p style="margin-top:6px;">Ask me anything about this file!</p>
-    `;
-    appendBotMessage(msgHtml);
-    scrollToBottom();
-
-    // Fetch related questions if returned
-    if (data.questions && data.questions.length > 0) {
-      renderRelatedQuestions(data.questions);
-    }
-
-  } catch (err) {
-    clearInterval(fakeInterval);
-    uploadProgress?.classList.add('hidden');
-    attachBtn.disabled = false;
-    showError(err.message || 'Upload failed. Please try again.');
-  }
-
-  attachBtn.disabled = false;
-}
-
-function setUploadProgress(pct, label) {
-  if (uploadProgressBar)   uploadProgressBar.style.width = pct + '%';
-  if (uploadProgressLabel) uploadProgressLabel.textContent = label;
-}
-
-
-// ═══════════════════════════════════════════════════════════
-//  PDF VIEWER
 // ═══════════════════════════════════════════════════════════
 function showPDFViewer(file, name) {
   // Create object URL for the file
@@ -644,7 +498,7 @@ function renderRelatedQuestions(questions) {
 
   questions.slice(0, 10).forEach(q => {
     const item = createEl('button', { className: 'related-question-item' });
-    item.innerHTML = `<span class="rq-icon">❓</span><span>${q}</span>`;
+    item.append(createEl('span', { className: 'rq-icon' }, '❓'), createEl('span', {}, q));
     item.addEventListener('click', () => askChatPrefill(q));
     relatedQuestionsList.appendChild(item);
   });
@@ -696,7 +550,7 @@ async function askChat(prefill) {
     const res = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: q, collectionName: uploadedCollection })
+      body: JSON.stringify({ question: q })
     });
 
     if (!res.ok) {
@@ -713,7 +567,7 @@ async function askChat(prefill) {
 
     // Save
     if (data.answer) {
-      saveChatMessage(q, data.answer, data.source_label, data.source_from, uploadedCollection);
+      saveChatMessage(q, data.answer, data.source_label, data.source_from);
     }
 
     // Render question list
@@ -849,7 +703,7 @@ async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources) 
         });
         // Extract a shorter filename from the label
         const shortLabel = source.label ? source.label.split('/').pop().replace('.pdf', '') : `Source ${index + 1}`;
-        chip.innerHTML = `<svg viewBox="0 0 16 16" fill="none" style="width:12px;height:12px"><path d="M4 2h5l3 3v9H4V2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg> ${shortLabel}`;
+        chip.textContent = source.page ? `${shortLabel} · p. ${source.page}` : shortLabel;
         chip.title = source.label || ''; // Show full path on hover
         sourcesContainer.appendChild(chip);
       }
@@ -867,7 +721,7 @@ async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources) 
       target: '_blank',
       rel: 'noopener noreferrer'
     });
-    chip.innerHTML = `<svg viewBox="0 0 16 16" fill="none" style="width:12px;height:12px"><path d="M4 2h5l3 3v9H4V2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg> ${sourceLabel || 'View Source PDF'}`;
+    chip.textContent = sourceLabel || 'View Source PDF';
     bubble.appendChild(chip);
   }
 }
@@ -1004,11 +858,11 @@ scrollBottomBtn?.addEventListener('click', () => scrollToBottom(true));
 // ═══════════════════════════════════════════════════════════
 function formatMarkdown(text) {
   if (!text) return '';
-  let out = text;
+  let out = escapeHtml(text);
 
   // Code blocks (``` ... ```)
   out = out.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) =>
-    `<pre><code class="lang-${lang || 'text'}">${escapeHtml(code.trim())}</code></pre>`
+    `<pre><code>${code.trim()}</code></pre>`
   );
 
   // Inline code

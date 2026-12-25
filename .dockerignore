@@ -1,0 +1,9 @@
+.git
+.env
+node_modules
+chroma
+stage3_embeddings2
+stage4_upload
+test
+tasks
+*.log
