@@ -77,15 +77,17 @@ node eval/run.mjs            # 50-item offline retrieval eval (pass --live with 
 node --check rag_chatbot.js agent.js tools.js public/script.js
 ```
 
-### Measured Evaluation Results (`improvements` branch)
+### Single-Shot vs. Agent Evaluation (`improvements` branch)
 
-| Suite | Cases | Hit@5 / Citation Coverage | Abstention | Avg Faithfulness | Avg Steps | Total Cost | Latency (p50 / p95) |
+Both systems ran on the exact same 50-item dataset (`eval/questions.jsonl`: 30 single-hop, 12 multi-step, 5 out-of-scope, 3 adversarial), using the same answer model (`openai/gpt-oss-120b`), the same fixed faithfulness judge (`qwen/qwen3.8-27b` scoring against actual retrieved chunk text), and the same BM25 keyword retriever (`allowWeb=false`).
+
+| System | Cases | Accuracy (Reviewed) | In-Scope Citations | Abstention (OOS + Adversarial) | Faithfulness (Judge / Human 10-item) | Avg Steps | Total Cost |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `eval:retrieval` (offline, 40 items) | 40 | `35/35` | `5/5` | — | — | — | `78 ms / 106 ms` |
-| `eval/run.mjs` (offline retrieval, 50 items) | 50 | `42/42` | `5/8` * | — | — | — | `42 ms / 46 ms` |
-| `eval/run.mjs --live` (8-tool Raw Agent, 50 items) | 50 | `41/42` in-scope cited | **`8/8`** | **`4.33 / 5`** | `2.18` | `$0.09173` | `24.3s / 91.0s` |
+| Offline Retrieval (`eval/run.mjs`) | 50 | — | `42/42` Hit@5 (module-level) | `5/8` | — | — | — |
+| Single-Shot Baseline (`results_baseline.jsonl`) | 50 | `43/50` | `42/42` | `5/8` | **`4.69 / 5`** (`42/42` scored) / — | `1.0` | **`$0.01795`** |
+| 8-Tool Raw Agent (`results_agent.jsonl`) | 50 | **`49/50`** | `42/42` | **`8/8`** | `4.40 / 5` (`42/42` scored) / **`4.80 / 5`** | `2.4` | `$0.10245` |
 
-*\*Note: In the 50-item offline retrieval suite, all 5 pure out-of-scope topics abstained (`5/5`), while the 3 adversarial prompt-injection cases (`q48–q50`) matched generic CS keywords (`system`, `process`, `notes`) at retrieval time. In the live agent run (`eval/results_agent.jsonl`), the agent blocked and abstained on all `8/8` out-of-scope and adversarial prompts (`sources=0`). The 1 in-scope item without PDF citations (`q38`) was a pure virtual-address-space calculation solved via `calculator`. Live runs used Groq free-tier models (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) with `allowWeb=false`.*
+*Observations: Single-shot was ~5.7× cheaper (`$0.01795` vs. `$0.10245`) and scored slightly higher on the automated faithfulness judge (`4.69` vs. `4.40`), whereas the Raw Agent achieved `8/8` abstention on out-of-scope and adversarial prompt-injection cases (`q48–q50`, where single-shot attached 4–5 note citations) and supports multi-step tool use (`calculator`, `read_adjacent_chunks`, `get_question_bank`, `list_subject_files`). Latency is omitted from the comparison table because Groq free-tier rate-limit retries and queueing affected multi-step agent runs. See the full write-up in [docs/EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md) and hand-grade accuracy/faithfulness in `eval/review_sheet.md`.*
 
 GitHub Actions runs `npm test`, `npm run eval:retrieval`, and syntax checks. Tests cover request validation, session isolation, output escaping, retrieval ranking, RRF fusion, safe math parsing, SSRF URL blocking, mocked multi-step agent loops, and citation mapping. Live answer quality and deployment behavior require a valid Groq key; they are not proven by offline tests.
 

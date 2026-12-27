@@ -75,6 +75,7 @@ export async function runRawAgent({
 
   const agentTrace = [];
   const seenSourcePages = new Set();
+  const seenChunkTexts = new Map();
   const seenWebSources = new Map();
   const seenImages = new Map();
   let promptTokens = 0;
@@ -158,11 +159,20 @@ export async function runRawAgent({
         // Harvest verified evidence from tool outputs
         if (toolName === 'search_notes' && Array.isArray(result?.results)) {
           if (result.retrieval_mode) retrievalMode = result.retrieval_mode;
-          for (const r of result.results) if (r.source_page) seenSourcePages.add(r.source_page);
+          for (const r of result.results) {
+            if (r.source_page) seenSourcePages.add(r.source_page);
+            if (r.content) seenChunkTexts.set(r.chunk_id || `${r.source_page}:${r.content.slice(0, 40)}`, `[${r.source_page || 'note'}] ${r.content}`);
+          }
         } else if (toolName === 'read_adjacent_chunks' && Array.isArray(result?.results)) {
-          for (const r of result.results) if (r.source_page) seenSourcePages.add(r.source_page);
+          for (const r of result.results) {
+            if (r.source_page) seenSourcePages.add(r.source_page);
+            if (r.content) seenChunkTexts.set(r.chunk_id || `${r.source_page}:${r.content.slice(0, 40)}`, `[${r.source_page || 'note'}] ${r.content}`);
+          }
         } else if (toolName === 'get_question_bank' && Array.isArray(result?.chunks)) {
-          for (const r of result.chunks) if (r.source_page) seenSourcePages.add(r.source_page);
+          for (const r of result.chunks) {
+            if (r.source_page) seenSourcePages.add(r.source_page);
+            if (r.content) seenChunkTexts.set(r.chunk_id || `${r.source_page}:${r.content.slice(0, 40)}`, `[${r.source_page || 'qb'}] ${r.content}`);
+          }
         } else if (toolName === 'web_search' && Array.isArray(result?.results)) {
           for (const r of result.results) {
             if (r.url && !seenWebSources.has(r.url)) seenWebSources.set(r.url, r);
@@ -231,6 +241,7 @@ export async function runRawAgent({
     web_sources: allowWeb ? [...seenWebSources.values()] : [],
     images: allowWeb ? [...seenImages.values()] : [],
     agent_trace: agentTrace,
+    evidence_chunks: [...seenChunkTexts.values()],
     retrieval_mode: retrievalMode,
     metrics: {
       steps: agentTrace.length ? Math.max(...agentTrace.map((t) => t.step)) : 1,
