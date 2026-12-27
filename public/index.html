@@ -622,6 +622,18 @@
                 aria-label="Chat message input"
               ></textarea>
 
+              <!-- Web & Diagrams Toggle -->
+              <button
+                type="button"
+                class="web-toggle-btn"
+                id="webToggleBtn"
+                aria-pressed="false"
+                title="Toggle Web Search & Relevant Diagrams"
+              >
+                <span class="web-toggle-dot"></span>
+                <span class="web-toggle-label">Notes Only</span>
+              </button>
+
               <!-- Send button -->
               <button
                 class="input-send-btn"
@@ -660,6 +672,19 @@
       <!-- /app-layout -->
     </div>
     <!-- /chatPage -->
+
+    <!-- Diagram Lightbox Modal -->
+    <div id="diagramLightbox" class="diagram-lightbox hidden" role="dialog" aria-modal="true" aria-label="Diagram preview">
+      <div class="diagram-lightbox-backdrop" id="diagramLightboxBackdrop"></div>
+      <div class="diagram-lightbox-content">
+        <button type="button" class="diagram-lightbox-close" id="diagramLightboxClose" aria-label="Close preview">&times;</button>
+        <img id="diagramLightboxImg" src="" alt="" />
+        <div class="diagram-lightbox-meta">
+          <span id="diagramLightboxTitle"></span>
+          <a id="diagramLightboxLink" href="#" target="_blank" rel="noopener noreferrer">View Source</a>
+        </div>
+      </div>
+    </div>
 
     <script src="script.js"></script>
   </body>

@@ -13,8 +13,10 @@ import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 import cookieParser from "cookie-parser";
 import { createSourceResolver } from './source_resolver.js';
-import { embed, assertIndexModel, EMBEDDING_MODEL, COLLECTION } from './embedding.js';
+import { embed, assertIndexModel, reciprocalRankFusion, EMBEDDING_MODEL, COLLECTION } from './embedding.js';
 import { keywordSearch } from './keyword_search.js';
+import { createToolExecutor } from './tools.js';
+import { runRawAgent } from './agent.js';
 
 dotenv.config();
 const app = express();
@@ -601,17 +603,23 @@ async function retrieveWithReranking(question, topK = 10, finalK = 5) {
 
   uniqueResults.sort((a, b) => a.distance - b.distance);
 
-  const topResults = uniqueResults.slice(0, finalK);
+  const topVectorResults = uniqueResults.slice(0, topK);
 
-  if (topResults.length === 0) {
+  if (topVectorResults.length === 0) {
     console.log(`Vector retrieval returned 0 results for "${question}". Running keyword fallback...`);
     return { ...keywordSearch(question, chunksData, finalK), retrieval_mode: 'keyword' };
   }
 
+  const vectorList = {
+    documents: topVectorResults.map((r) => r.document),
+    metadatas: topVectorResults.map((r) => r.metadata),
+  };
+  const kwList = keywordSearch(question, chunksData, topK);
+  const fused = reciprocalRankFusion([vectorList, kwList], { topK: finalK });
+
   return {
-    documents: topResults.map((r) => r.document),
-    metadatas: topResults.map((r) => r.metadata),
-    retrieval_mode: 'vector',
+    ...fused,
+    retrieval_mode: 'hybrid',
   };
 }
 
@@ -957,6 +965,8 @@ app.use('/chat', (req, res, next) => {
 app.post("/chat", async (req, res) => {
   try {
     const { question } = req.body;
+    const allowWeb = req.body?.allowWeb === true;
+    const useBaseline = req.body?.mode === 'baseline';
 
     if (typeof question !== 'string' || !question.trim() || question.length > 2000) {
       return res.status(400).json({ error: 'Question must be 1–2000 characters' });
@@ -1045,41 +1055,78 @@ app.post("/chat", async (req, res) => {
       });
     }
 
-    // NOTES QUERY
-    if (category === "NOTES_QUERY") {
-      const retrievalResult = await retrieveWithReranking(question);
-      const docs = retrievalResult.documents;
-      const metas = retrievalResult.metadatas;
+    // NOTES QUERY (or web-enabled general query)
+    if (category === "NOTES_QUERY" || (allowWeb && category === "OTHER")) {
+      if (useBaseline) {
+        const retrievalResult = await retrieveWithReranking(question);
+        const docs = retrievalResult.documents;
+        const metas = retrievalResult.metadatas;
 
-      const context = cleanContext(docs.join("\n\n"));
-      const answer = context ? await runLLM(question, context) : 'Not in notes.';
+        const context = cleanContext(docs.join("\n\n"));
+        const answer = context ? await runLLM(question, context) : 'Not in notes.';
 
-      // Collect ALL unique sources from retrieved documents
-      const sources = [];
-      const seenSources = new Set();
-
-      for (const meta of metas) {
-        const pageSource =
-          meta?.source_page || meta?.source || meta?.pdf || meta?.source_file || "";
-
-        if (pageSource && !seenSources.has(pageSource)) {
-          seenSources.add(pageSource);
-          const source = resolveSource(pageSource);
-          if (source) sources.push(source);
+        const sources = [];
+        const seenSources = new Set();
+        for (const meta of metas) {
+          const pageSource =
+            meta?.source_page || meta?.source || meta?.pdf || meta?.source_file || "";
+          if (pageSource && !seenSources.has(pageSource)) {
+            seenSources.add(pageSource);
+            const source = resolveSource(pageSource);
+            if (source) sources.push(source);
+          }
         }
+
+        return res.json({
+          question,
+          answer,
+          source_label: sources[0]?.label || null,
+          source_link: sources[0]?.drive_link || null,
+          sources,
+          web_sources: [],
+          images: [],
+          agent_trace: [],
+          retrieval_mode: retrievalResult.retrieval_mode,
+          metrics: null,
+          youtube_links: youtubeLinks,
+        });
       }
 
-      // Keep backward compatibility - use first source as primary
-      let sourceLabel = sources[0]?.label || null;
-      let sourceLink = sources[0]?.drive_link || null;
+      if (!groq) {
+        return res.status(503).json({ error: 'LLM service unavailable (GROQ_API_KEY not configured)' });
+      }
+
+      const toolExecutor = createToolExecutor({
+        chunks: chunksData,
+        fileIndex,
+        resolveSource,
+        retrieveFn: retrieveWithReranking,
+        allowWeb,
+      });
+
+      const sessionHistory = Array.isArray(req.session?.chatHistory) ? req.session.chatHistory : [];
+      const agentResult = await runRawAgent({
+        question,
+        history: sessionHistory,
+        llmClient: groq,
+        model: LLM_MODEL,
+        toolExecutor,
+        resolveSource,
+        allowWeb,
+        maxSteps: 6,
+      });
 
       return res.json({
         question,
-        answer,
-        source_label: sourceLabel,
-        source_link: sourceLink,
-        sources: sources, // NEW: Array of all sources with drive links
-        retrieval_mode: retrievalResult.retrieval_mode,
+        answer: agentResult.answer,
+        source_label: agentResult.sources[0]?.label || null,
+        source_link: agentResult.sources[0]?.drive_link || null,
+        sources: agentResult.sources,
+        web_sources: agentResult.web_sources,
+        images: agentResult.images,
+        agent_trace: agentResult.agent_trace,
+        retrieval_mode: agentResult.retrieval_mode,
+        metrics: agentResult.metrics,
         youtube_links: youtubeLinks,
       });
     }

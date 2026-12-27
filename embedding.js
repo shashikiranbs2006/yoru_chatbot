@@ -21,3 +21,36 @@ export async function embed(text) {
   if (!Array.isArray(values) || values.length !== 768) throw new Error('Ollama returned an incompatible embedding');
   return values;
 }
+
+/**
+ * Reciprocal Rank Fusion (RRF) across multiple retrieval result lists
+ * ({ documents, metadatas }). Deduplicates by id, source_page, or content prefix.
+ */
+export function reciprocalRankFusion(rankedLists, { k = 60, topK = 5 } = {}) {
+  const fused = new Map();
+
+  for (const list of rankedLists || []) {
+    const docs = list?.documents || [];
+    const metas = list?.metadatas || [];
+    for (let rank = 0; rank < docs.length; rank++) {
+      const doc = docs[rank];
+      if (!doc) continue;
+      const meta = metas[rank] || {};
+      const key = meta.id || meta.source_page || String(doc).slice(0, 140);
+      const rrfDelta = 1 / (k + rank + 1);
+
+      if (fused.has(key)) {
+        fused.get(key).score += rrfDelta;
+      } else {
+        fused.set(key, { document: doc, metadata: meta, score: rrfDelta });
+      }
+    }
+  }
+
+  const sorted = [...fused.values()].sort((a, b) => b.score - a.score).slice(0, topK);
+  return {
+    documents: sorted.map((item) => item.document),
+    metadatas: sorted.map((item) => item.metadata),
+    scores: sorted.map((item) => Number(item.score.toFixed(6))),
+  };
+}

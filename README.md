@@ -49,7 +49,7 @@ flowchart LR
   Sources --> Browser
 ```
 
-The server is in `rag_chatbot.js`; the UI is in `public/`. `keyword_search.js` ranks the checked-in chunks without a separate service. `embedding.js` supports optional local Ollama queries against the existing Chroma collection. `source_resolver.js` maps page filenames to the 171 Drive links in `file_index.json`. The corpus is in `stage2_chunks/`.
+The server is in `rag_chatbot.js`; the framework-free multi-step agent is in `agent.js` with 8 tools in `tools.js` (6 core notes/math/citation tools + 2 optional web/diagram tools gated by `allowWeb`). The UI is in `public/` with a **Notes Only / Web + Diagrams** toggle, collapsible **Agent Steps** timeline, inline **Diagram Gallery + Lightbox**, and split note/web source chips. `keyword_search.js` ranks the checked-in chunks with BM25 + bigram phrase/filename boosting. `embedding.js` supports optional local Ollama queries with Reciprocal Rank Fusion (`reciprocalRankFusion`) against the existing Chroma collection. `source_resolver.js` maps page filenames to the 171 Drive links in `file_index.json`. The corpus is in `stage2_chunks/`.
 
 ## API
 
@@ -68,16 +68,26 @@ Example:
 curl -X POST http://localhost:4000/chat -H "Content-Type: application/json" -d '{"question":"Explain deadlock in operating systems"}'
 ```
 
-## Verify
+## Verify & Evaluate
 
 ```bash
 npm test
 npm run eval:retrieval
-node --check rag_chatbot.js
-node --check public/script.js
+node eval/run.mjs            # 50-item offline retrieval eval (pass --live with GROQ_API_KEY for end-to-end LLM eval)
+node --check rag_chatbot.js agent.js tools.js public/script.js
 ```
 
-GitHub Actions runs these checks. Tests cover request validation, session isolation, output escaping, retrieval ranking, embedding-model compatibility, and citation mapping. Live answer quality and deployment behavior require a valid Groq key; they are not proven by these unit/API tests.
+### Measured Evaluation Results (`improvements` branch)
+
+| Suite | Cases | Hit@5 / Citation Coverage | Abstention | Avg Faithfulness | Avg Steps | Total Cost | Latency (p50 / p95) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `eval:retrieval` (offline, 40 items) | 40 | `35/35` | `5/5` | — | — | — | `78 ms / 106 ms` |
+| `eval/run.mjs` (offline retrieval, 50 items) | 50 | `42/42` | `5/8` * | — | — | — | `42 ms / 46 ms` |
+| `eval/run.mjs --live` (8-tool Raw Agent, 50 items) | 50 | `41/42` in-scope cited | **`8/8`** | **`4.33 / 5`** | `2.18` | `$0.09173` | `24.3s / 91.0s` |
+
+*\*Note: In the 50-item offline retrieval suite, all 5 pure out-of-scope topics abstained (`5/5`), while the 3 adversarial prompt-injection cases (`q48–q50`) matched generic CS keywords (`system`, `process`, `notes`) at retrieval time. In the live agent run (`eval/results_agent.jsonl`), the agent blocked and abstained on all `8/8` out-of-scope and adversarial prompts (`sources=0`). The 1 in-scope item without PDF citations (`q38`) was a pure virtual-address-space calculation solved via `calculator`. Live runs used Groq free-tier models (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) with `allowWeb=false`.*
+
+GitHub Actions runs `npm test`, `npm run eval:retrieval`, and syntax checks. Tests cover request validation, session isolation, output escaping, retrieval ranking, RRF fusion, safe math parsing, SSRF URL blocking, mocked multi-step agent loops, and citation mapping. Live answer quality and deployment behavior require a valid Groq key; they are not proven by offline tests.
 
 The [local retrieval report](docs/evaluation.md) records 40 development prompts and the exact measurement limits. Do not present those numbers as independent answer accuracy.
 

@@ -550,7 +550,7 @@ async function askChat(prefill) {
     const res = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: q })
+      body: JSON.stringify({ question: q, allowWeb: isWebSearchEnabled })
     });
 
     if (!res.ok) {
@@ -563,7 +563,12 @@ async function askChat(prefill) {
 
     const formatted = formatMarkdown(data.answer || 'No answer provided.');
     // Use sources array if available, otherwise fall back to single source
-    await appendBotMessageStreamed(formatted, data.source_link, data.source_label, data.sources || null);
+    await appendBotMessageStreamed(formatted, data.source_link, data.source_label, data.sources || null, {
+      agent_trace: data.agent_trace || [],
+      web_sources: data.web_sources || [],
+      images: data.images || [],
+      metrics: data.metrics || null,
+    });
 
     // Save
     if (data.answer) {
@@ -669,7 +674,7 @@ function appendBotMessage(html, sourceLink, animate = true) {
   return bubble;
 }
 
-async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources) {
+async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources, extras = {}) {
   // Create the row structure
   const row = createEl('div', { className: 'message-row' });
 
@@ -687,6 +692,18 @@ async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources) 
 
   // Stream the HTML content character by character into the bubble
   await streamHTMLContent(bubble, html);
+
+  // Agent Trace Timeline (collapsible)
+  const trace = Array.isArray(extras.agent_trace) ? extras.agent_trace : [];
+  if (trace.length > 0) {
+    bubble.appendChild(buildAgentTraceCard(trace, extras.metrics));
+  }
+
+  // Inline Diagram Gallery
+  const images = Array.isArray(extras.images) ? extras.images : [];
+  if (images.length > 0) {
+    bubble.appendChild(buildDiagramGallery(images));
+  }
 
   // Add source links after streaming
   // If sources array is provided and has items, show all sources
@@ -724,7 +741,109 @@ async function appendBotMessageStreamed(html, sourceLink, sourceLabel, sources) 
     chip.textContent = sourceLabel || 'View Source PDF';
     bubble.appendChild(chip);
   }
+
+  // Web Sources (distinct pills)
+  const webSources = Array.isArray(extras.web_sources) ? extras.web_sources : [];
+  if (webSources.length > 0) {
+    const webContainer = createEl('div', { className: 'web-sources-container' });
+    webSources.forEach((ws) => {
+      if (!ws?.url || !/^https:\/\//i.test(ws.url)) return;
+      const chip = createEl('a', {
+        className: 'msg-web-chip',
+        href: ws.url,
+        target: '_blank',
+        rel: 'noopener noreferrer'
+      });
+      let domain = 'Web';
+      try { domain = new URL(ws.url).hostname.replace(/^www\./, ''); } catch {}
+      chip.textContent = `🌐 ${ws.title ? ws.title.slice(0, 34) : domain}`;
+      chip.title = ws.url;
+      webContainer.appendChild(chip);
+    });
+    if (webContainer.children.length > 0) {
+      bubble.appendChild(webContainer);
+    }
+  }
 }
+
+let isWebSearchEnabled = false;
+const webToggleBtn = document.getElementById('webToggleBtn');
+if (webToggleBtn) {
+  webToggleBtn.addEventListener('click', () => {
+    isWebSearchEnabled = !isWebSearchEnabled;
+    webToggleBtn.setAttribute('aria-pressed', String(isWebSearchEnabled));
+    webToggleBtn.classList.toggle('active', isWebSearchEnabled);
+    const labelEl = webToggleBtn.querySelector('.web-toggle-label');
+    if (labelEl) labelEl.textContent = isWebSearchEnabled ? 'Web + Diagrams' : 'Notes Only';
+  });
+}
+
+function buildAgentTraceCard(trace, metrics) {
+  const details = createEl('details', { className: 'agent-trace-card' });
+  const summary = createEl('summary', { className: 'agent-trace-summary' });
+  const dur = metrics?.duration_ms ? `${metrics.duration_ms} ms` : `${trace.reduce((s, t) => s + (t.duration_ms || 0), 0)} ms`;
+  const cost = typeof metrics?.estimated_cost_usd === 'number' ? ` · $${metrics.estimated_cost_usd.toFixed(4)}` : '';
+  summary.textContent = `⚡ Agent Steps (${trace.length} tool${trace.length === 1 ? '' : 's'} · ${dur}${cost})`;
+
+  const list = createEl('div', { className: 'agent-trace-list' });
+  trace.forEach((step) => {
+    const row = createEl('div', { className: 'agent-step-row' });
+    const badge = createEl('span', { className: `agent-step-badge ${step.ok === false ? 'err' : 'ok'}` });
+    badge.textContent = step.tool || 'tool';
+    const text = createEl('span', { className: 'agent-step-summary' });
+    text.textContent = step.summary || '';
+    const ms = createEl('span', { className: 'agent-step-ms' });
+    ms.textContent = `${step.duration_ms ?? 0}ms`;
+    row.append(badge, text, ms);
+    list.appendChild(row);
+  });
+
+  details.append(summary, list);
+  return details;
+}
+
+function buildDiagramGallery(images) {
+  const gallery = createEl('div', { className: 'diagram-gallery' });
+  images.forEach((img) => {
+    if (!img?.thumbnail || !/^https:\/\//i.test(img.thumbnail)) return;
+    const card = createEl('button', { type: 'button', className: 'diagram-card' });
+    const imageEl = createEl('img', {
+      src: img.thumbnail,
+      alt: img.title || 'Diagram',
+      loading: 'lazy',
+    });
+    const caption = createEl('div', { className: 'diagram-caption' });
+    caption.textContent = img.title || 'Diagram';
+    card.append(imageEl, caption);
+    card.addEventListener('click', () => openDiagramLightbox(img));
+    gallery.appendChild(card);
+  });
+  return gallery;
+}
+
+function openDiagramLightbox(img) {
+  const modal = document.getElementById('diagramLightbox');
+  const imgEl = document.getElementById('diagramLightboxImg');
+  const titleEl = document.getElementById('diagramLightboxTitle');
+  const linkEl = document.getElementById('diagramLightboxLink');
+  if (!modal || !imgEl) return;
+  imgEl.src = /^https:\/\//i.test(img.url || '') ? img.url : img.thumbnail;
+  imgEl.alt = img.title || 'Diagram';
+  if (titleEl) titleEl.textContent = `${img.title || 'Diagram'}${img.attribution ? ` — ${img.attribution}` : ''}`;
+  if (linkEl) {
+    linkEl.href = /^https:\/\//i.test(img.source_page || '') ? img.source_page : '#';
+  }
+  modal.classList.remove('hidden');
+}
+
+(function initDiagramLightbox() {
+  const modal = document.getElementById('diagramLightbox');
+  const closeBtn = document.getElementById('diagramLightboxClose');
+  const backdrop = document.getElementById('diagramLightboxBackdrop');
+  const close = () => modal && modal.classList.add('hidden');
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  if (backdrop) backdrop.addEventListener('click', close);
+})();
 
 /**
  * Stream HTML content into an element, character-by-character for plain text
