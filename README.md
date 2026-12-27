@@ -49,7 +49,7 @@ flowchart LR
   Sources --> Browser
 ```
 
-The server is in `rag_chatbot.js`; the UI is in `public/`. `keyword_search.js` ranks the checked-in chunks without a separate service. `embedding.js` supports optional local Ollama queries against the existing Chroma collection. `source_resolver.js` maps page filenames to the 171 Drive links in `file_index.json`. The corpus is in `stage2_chunks/`.
+The server is in `rag_chatbot.js`; the framework-free multi-step agent is in `agent.js` with 8 tools in `tools.js` (6 core notes/math/citation tools + 2 optional web/diagram tools gated by `allowWeb`). The UI is in `public/` with a **Notes Only / Web + Diagrams** toggle, collapsible **Agent Steps** timeline, inline **Diagram Gallery + Lightbox**, and split note/web source chips. `keyword_search.js` ranks the checked-in chunks with BM25 + bigram phrase/filename boosting. `embedding.js` supports optional local Ollama queries with Reciprocal Rank Fusion (`reciprocalRankFusion`) against the existing Chroma collection. `source_resolver.js` maps page filenames to the 171 Drive links in `file_index.json`. The corpus is in `stage2_chunks/`.
 
 ## API
 
@@ -68,16 +68,28 @@ Example:
 curl -X POST http://localhost:4000/chat -H "Content-Type: application/json" -d '{"question":"Explain deadlock in operating systems"}'
 ```
 
-## Verify
+## Verify & Evaluate
 
 ```bash
 npm test
 npm run eval:retrieval
-node --check rag_chatbot.js
-node --check public/script.js
+node eval/run.mjs            # 50-item offline retrieval eval (pass --live with GROQ_API_KEY for end-to-end LLM eval)
+node --check rag_chatbot.js agent.js tools.js public/script.js
 ```
 
-GitHub Actions runs these checks. Tests cover request validation, session isolation, output escaping, retrieval ranking, embedding-model compatibility, and citation mapping. Live answer quality and deployment behavior require a valid Groq key; they are not proven by these unit/API tests.
+### Single-Shot vs. Agent Evaluation (`improvements` branch)
+
+Both systems ran on the exact same 50-item dataset (`eval/questions.jsonl`: 30 single-hop, 12 multi-step, 5 out-of-scope, 3 adversarial), using the same answer model (`openai/gpt-oss-120b`), the same fixed faithfulness judge (`qwen/qwen3.8-27b` scoring against actual retrieved chunk text), and the same BM25 keyword retriever (`allowWeb=false`).
+
+| System | Cases | Accuracy (Reviewed) | In-Scope Citations | Abstention (OOS + Adversarial) | Faithfulness (Judge / Human 10-item) | Avg Steps | Total Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Offline Retrieval (`eval/run.mjs`) | 50 | — | `42/42` Hit@5 (module-level) | `5/8` | — | — | — |
+| Single-Shot Baseline (`results_baseline.jsonl`) | 50 | `43/50` | `42/42` | `5/8` | **`4.69 / 5`** (`42/42` scored) / — | `1.0` | **`$0.01795`** |
+| 8-Tool Raw Agent (`results_agent.jsonl`) | 50 | **`49/50`** | `42/42` | **`8/8`** | `4.40 / 5` (`42/42` scored) / **`4.80 / 5`** | `2.4` | `$0.10245` |
+
+*Observations: Single-shot was ~5.7× cheaper (`$0.01795` vs. `$0.10245`) and scored slightly higher on the automated faithfulness judge (`4.69` vs. `4.40`), whereas the Raw Agent achieved `8/8` abstention on out-of-scope and adversarial prompt-injection cases (`q48–q50`, where single-shot attached 4–5 note citations) and supports multi-step tool use (`calculator`, `read_adjacent_chunks`, `get_question_bank`, `list_subject_files`). Latency is omitted from the comparison table because Groq free-tier rate-limit retries and queueing affected multi-step agent runs. See the full write-up in [docs/EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md) and hand-grade accuracy/faithfulness in `eval/review_sheet.md`.*
+
+GitHub Actions runs `npm test`, `npm run eval:retrieval`, and syntax checks. Tests cover request validation, session isolation, output escaping, retrieval ranking, RRF fusion, safe math parsing, SSRF URL blocking, mocked multi-step agent loops, and citation mapping. Live answer quality and deployment behavior require a valid Groq key; they are not proven by offline tests.
 
 The [local retrieval report](docs/evaluation.md) records 40 development prompts and the exact measurement limits. Do not present those numbers as independent answer accuracy.
 

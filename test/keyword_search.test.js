@@ -26,3 +26,20 @@ test('a rare matching topic outranks repeated generic words', () => {
   ];
   assert.equal(keywordSearch('virtual memory paging', corpus, 1).metadatas[0].id, 'relevant');
 });
+
+test('subjectFilter restricts results to matching source/id', () => {
+  const filtered = keywordSearch('deadlock circular wait', chunks, 5, { subjectFilter: 'dsa' });
+  assert.deepEqual(filtered.documents, []);
+  const matched = keywordSearch('deadlock circular wait', chunks, 5, { subjectFilter: 'os_pdf' });
+  assert.equal(matched.metadatas[0].id, 'a');
+  const spaced = keywordSearch('deadlock circular wait', [{ id: 'x', source: 'operating_system_os_module_1_pdf__page_1.json', content: 'Deadlock circular wait' }], 5, { subjectFilter: 'operating system' });
+  assert.equal(spaced.metadatas[0].id, 'x');
+});
+
+test('exact phrase match outranks scattered term matches', () => {
+  const corpus = [
+    { id: 'scattered', source: 'notes_1.json', content: 'Wait here for the circular buffer and also check deadlock later.' },
+    { id: 'phrase', source: 'notes_2.json', content: 'Circular wait is one of the four necessary conditions for deadlock.' },
+  ];
+  assert.equal(keywordSearch('circular wait deadlock', corpus, 1).metadatas[0].id, 'phrase');
+});
